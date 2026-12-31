@@ -103,3 +103,20 @@ templates/                Template a cartelle
 | I | RistoSimply read-only |
 | J | Limiti piano e hardening |
 
+
+## Editor
+
+- Anteprima dal vivo (computer, tablet, telefono) con modifica dei testi direttamente sulla pagina.
+- 18 tipi di sezione: aggiungi, trascina, duplica, nascondi, elimina; annulla/ripeti e salvataggio automatico.
+- Pagine, menu, libreria foto, palette e font, 12 modelli con testi di partenza, cronologia e ripristino.
+- SEO per pagina, dati strutturati, sitemap, Google Analytics 4 con consenso.
+- Modulo contatti con casella messaggi nell’editor (nessun invio email).
+- Il sito pubblicato risponde su `/s/<slug>` oltre che su sottodominio e dominio verificato.
+
+## In produzione
+
+- Montare un **volume persistente** e puntarvi `WEBSITE_BUILDER_SQLITE_PATH` (es. `/data/website-builder.sqlite`)
+  e `WB_MEDIA_ROOT` (es. `/data/media`). Senza volume siti, account e foto si perdono a ogni deploy.
+- Impostare `SESSION_SECRET` e `WEBSITE_BUILDER_SSO_SECRET` (senza, l’SSO è disattivato).
+- AI: `OPENAI_API_KEY` (opzionali `WEBSITE_AI_MODEL`, `WEBSITE_AI_BASE_URL`); non impostare `WEBSITE_AI_OFFLINE`.
+- Dopo modifiche all’editor: `npm run build:ui` e includere `website-builder-ui/dist` nel commit.

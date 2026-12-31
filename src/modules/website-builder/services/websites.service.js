@@ -11,6 +11,7 @@ const { slugify, uniqueSlug } = require('../utils/slug');
 const { DEFAULT_THEME, defaultSettings } = require('../config/defaults');
 const { defaultSection } = require('../config/section-registry');
 const { getAppUrl } = require('../config/env');
+const { presetContent } = require('../config/content-presets');
 
 const DEFAULT_HOME_SECTIONS = ['hero', 'about', 'cta', 'contact'];
 
@@ -46,8 +47,9 @@ function createWebsitesService(db) {
       title: 'Home',
       seo: { title: website.name, description: '' }
     });
-    DEFAULT_HOME_SECTIONS.forEach((type, index) => {
+    ['header', ...DEFAULT_HOME_SECTIONS, 'footer'].forEach((type, index) => {
       const seed = defaultSection(type, sectionId());
+      seed.content = presetContent(type, 'generico', website.name) || seed.content;
       sectionsRepo.insert({
         id: seed.id,
         page_id: home.id,
@@ -71,7 +73,8 @@ function createWebsitesService(db) {
       ...website,
       defaultHost: `${website.slug}.${root}`,
       editorUrl: `${getAppUrl()}/builder/${website.id}`,
-      previewPath: `/builder/${website.id}/preview`
+      previewPath: `/builder/${website.id}/preview`,
+      publicPath: `/s/${website.slug}`
     };
   }
 
@@ -153,7 +156,11 @@ function createWebsitesService(db) {
 
     updateForTenant(id, tenantId, patch) {
       requireOwned(id, tenantId);
-      const forbidden = ['tenant_id', 'tenantId', 'id', 'stripe_session_id'];
+      const forbidden = [
+        'tenant_id', 'tenantId', 'id', 'stripe_session_id',
+        // Stato di pubblicazione e piano cambiano solo tramite le rispettive operazioni.
+        'status', 'published_snapshot_id', 'published_at', 'plan_product_id', 'deleted_at'
+      ];
       const clean = { ...(patch || {}) };
       forbidden.forEach((k) => delete clean[k]);
       if (clean.slug) {

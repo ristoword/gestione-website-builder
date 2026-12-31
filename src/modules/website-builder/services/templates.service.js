@@ -5,11 +5,14 @@ const { pageId, sectionId } = require('../ids');
 const { HttpError } = require('../utils/http-error');
 const { defaultSection } = require('../config/section-registry');
 const { PLAN_RANK } = require('../config/plans.config');
+const { presetContent } = require('../config/content-presets');
+const { createNavigationRepository } = require('../repositories/navigation.repository');
 
 function createTemplatesService(db) {
   const repo = createTemplatesRepository(db);
   const pagesRepo = createPagesRepository(db);
   const sectionsRepo = createSectionsRepository(db);
+  const navRepo = createNavigationRepository(db);
   repo.seed();
 
   return {
@@ -27,7 +30,7 @@ function createTemplatesService(db) {
         sectionTypes: [...new Set((t.manifest.pages || []).flatMap((p) => p.sections || []))]
       }));
     },
-    apply(tenantId, website, templateId, { confirm, entitlements, websitesService }) {
+    apply(tenantId, website, templateId, { confirm, entitlements, websitesService, publishingService }) {
       const tpl = repo.find(templateId);
       if (!tpl) throw new HttpError(404, 'Template non trovato');
       const userRank = PLAN_RANK[(entitlements && entitlements.planKey) || 'starter'] || 0;
@@ -41,6 +44,9 @@ function createTemplatesService(db) {
       });
       if (populated && !confirm) {
         throw new HttpError(409, 'Il sito non è vuoto. Conferma per sovrascrivere.', { requiresConfirm: true });
+      }
+      if (populated && publishingService) {
+        publishingService.backup(tenantId, website, `Prima del template ${tpl.name}`);
       }
       pagesRepo.removeByWebsite(tenantId, website.id);
       const pages = tpl.manifest.pages || [];
@@ -56,8 +62,12 @@ function createTemplatesService(db) {
           title: spec.title,
           seo: { title: spec.title }
         });
-        (spec.sections || []).forEach((type, sIndex) => {
+        const types = (spec.sections || []).filter((s) => s !== 'header' && s !== 'footer');
+        if (!spec.isHome) types.push('cta');
+        ['header', ...types, 'footer'].forEach((type, sIndex) => {
           const seed = defaultSection(type, sectionId());
+          seed.content = presetContent(type, tpl.slug, website.name) || seed.content;
+          if (type === 'hero') seed.settings.animation = 'fade-up';
           sectionsRepo.insert({
             id: seed.id,
             page_id: page.id,
@@ -72,6 +82,9 @@ function createTemplatesService(db) {
           });
         });
       });
+      const items = pages.map((spec) => ({ label: spec.title, href: spec.isHome ? '/' : `/${spec.slug}` }));
+      if ((pages[0].sections || []).includes('contact')) items.push({ label: 'Contatti', href: '#contact' });
+      navRepo.upsert({ tenant_id: tenantId, website_id: website.id, location: 'header', items });
       if (websitesService) {
         websitesService.updateForTenant(website.id, tenantId, {
           template_id: tpl.id,

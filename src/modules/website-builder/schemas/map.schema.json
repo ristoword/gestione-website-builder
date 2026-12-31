@@ -43,6 +43,9 @@
         },
         "embedUrl": {
           "type": "string"
+        },
+        "address": {
+          "type": "string"
         }
       }
     },

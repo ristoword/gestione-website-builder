@@ -44,6 +44,12 @@
               },
               "icon": {
                 "type": "string"
+              },
+              "price": {
+                "type": "string"
+              },
+              "mediaId": {
+                "$ref": "https://gestionesemplificata.com/schemas/website-builder/common.json#/$defs/mediaId"
               }
             }
           }

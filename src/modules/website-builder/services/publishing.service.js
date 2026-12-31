@@ -7,6 +7,18 @@ const { createSectionsRepository } = require('../repositories/sections.repositor
 const { createNavigationRepository } = require('../repositories/navigation.repository');
 const { renderDocument } = require('../renderer/render-site');
 
+/** Parte confrontabile di uno snapshot: ignora date e identificativi di riga. */
+function fingerprint(snap) {
+  return JSON.stringify({
+    name: snap.website.name,
+    slug: snap.website.slug,
+    theme: snap.website.theme,
+    settings: snap.website.settings,
+    pages: (snap.pages || []).map((p) => [p.slug, p.title, p.seo, (p.sections || []).map((s) => [s.type, s.content, s.design, s.layout, s.settings])]),
+    nav: (snap.navigation || []).filter((n) => n.items.length).map((n) => [n.location, n.items]).sort()
+  });
+}
+
 function createPublishingService(db, websitesRepo) {
   const versions = createVersionsRepository(db);
   const pagesRepo = createPagesRepository(db);
@@ -47,22 +59,61 @@ function createPublishingService(db, websitesRepo) {
     };
   }
 
+  function publishedSnapshot(website) {
+    if (!website || !website.published_snapshot_id) return null;
+    const row = versions.findById(website.published_snapshot_id);
+    if (!row || row.website_id !== website.id) return null;
+    return parseJson(row.snapshot_json, null);
+  }
+
+  function saveVersion(tenantId, website, kind, note, snapshot) {
+    return versions.insert({
+      id: versionId(),
+      website_id: website.id,
+      tenant_id: tenantId,
+      kind,
+      snapshot: snapshot || snapshotOf(tenantId, website),
+      note,
+      created_by: tenantId
+    });
+  }
+
+  function restore(tenantId, website, snap) {
+    const run = db.transaction(() => {
+      pagesRepo.removeByWebsite(tenantId, website.id);
+      for (const page of snap.pages || []) {
+        const created = pagesRepo.insert({ ...page, website_id: website.id, tenant_id: tenantId });
+        for (const section of page.sections || []) {
+          sectionsRepo.insert({ ...section, page_id: created.id, website_id: website.id, tenant_id: tenantId });
+        }
+      }
+      for (const location of ['header', 'footer', 'legal']) {
+        const nav = (snap.navigation || []).find((n) => n.location === location);
+        navRepo.upsert({ tenant_id: tenantId, website_id: website.id, location, items: nav ? nav.items : [] });
+      }
+    });
+    run();
+  }
+
   return {
     snapshotOf,
     list(tenantId, websiteId) {
       return versions.listByWebsite(tenantId, websiteId).map(mapVersion);
     },
+    /** Copia di sicurezza della bozza prima di operazioni distruttive. */
+    backup(tenantId, website, note) {
+      return mapVersion(saveVersion(tenantId, website, 'manual', note));
+    },
+    status(tenantId, website) {
+      const live = publishedSnapshot(website);
+      return {
+        published: website.status === 'published',
+        publishedAt: website.published_at,
+        hasUnpublishedChanges: !live || fingerprint(live) !== fingerprint(snapshotOf(tenantId, website))
+      };
+    },
     publish(tenantId, website, userId, note) {
-      const payload = snapshotOf(tenantId, website);
-      const row = versions.insert({
-        id: versionId(),
-        website_id: website.id,
-        tenant_id: tenantId,
-        kind: 'publish',
-        snapshot: payload,
-        note: note || 'Pubblicazione',
-        created_by: userId || tenantId
-      });
+      const row = saveVersion(tenantId, website, 'publish', note || 'Pubblicazione');
       websitesRepo.update(website.id, tenantId, {
         status: 'published',
         published_at: new Date().toISOString(),
@@ -80,56 +131,52 @@ function createPublishingService(db, websitesRepo) {
         throw new HttpError(404, 'Versione non trovata');
       }
       const snap = parseJson(row.snapshot_json, {});
-      pagesRepo.removeByWebsite(tenantId, website.id);
-      for (const page of snap.pages || []) {
-        const created = pagesRepo.insert({
-          ...page,
-          id: page.id,
-          website_id: website.id,
-          tenant_id: tenantId
-        });
-        for (const section of page.sections || []) {
-          sectionsRepo.insert({
-            ...section,
-            page_id: created.id,
-            website_id: website.id,
-            tenant_id: tenantId
-          });
-        }
-      }
-      const clone = versions.insert({
-        id: versionId(),
-        website_id: website.id,
-        tenant_id: tenantId,
-        kind: 'publish',
-        snapshot: snap,
-        note: `Rollback a ${versionIdValue}`,
-        created_by: tenantId
-      });
-      websitesRepo.update(website.id, tenantId, {
-        status: 'published',
-        published_snapshot_id: clone.id,
-        published_at: new Date().toISOString(),
+      restore(tenantId, website, snap);
+      const look = {
         theme: (snap.website && snap.website.theme) || website.theme,
         settings: (snap.website && snap.website.settings) || website.settings
+      };
+      // Una copia di sicurezza ripristina solo la bozza: non va online da sola.
+      if (row.kind !== 'publish') {
+        websitesRepo.update(website.id, tenantId, look);
+        return { version: mapVersion(row), website: websitesRepo.findById(website.id) };
+      }
+      const clone = saveVersion(tenantId, website, 'publish', `Rollback a ${versionIdValue}`, snap);
+      websitesRepo.update(website.id, tenantId, {
+        ...look,
+        status: 'published',
+        published_snapshot_id: clone.id,
+        published_at: new Date().toISOString()
       });
       return { version: mapVersion(clone), website: websitesRepo.findById(website.id) };
     },
-    renderPublished(website, pagePath) {
-      if (!website.published_snapshot_id) return null;
-      const row = versions.findById(website.published_snapshot_id);
-      if (!row) return null;
-      const snap = parseJson(row.snapshot_json, {});
+    publishedPages(website) {
+      const snap = publishedSnapshot(website);
+      return (snap && snap.pages) || [];
+    },
+    isMediaPublished(tenantId, mediaId) {
+      return websitesRepo.listByTenant(tenantId).some((site) => {
+        if (site.status !== 'published') return false;
+        const snap = publishedSnapshot(site);
+        return Boolean(snap) && JSON.stringify(snap).includes(`"${mediaId}"`);
+      });
+    },
+    renderPublished(website, pagePath, { basePath = '', baseUrl = '' } = {}) {
+      const snap = publishedSnapshot(website);
+      if (!snap) return null;
       const pages = snap.pages || [];
-      const page =
-        pages.find((p) => p.path === pagePath || (pagePath === '/' && p.is_home)) ||
-        pages.find((p) => p.is_home);
+      const page = pagePath === '/' ? pages.find((p) => p.is_home) : pages.find((p) => p.path === pagePath);
       if (!page) return null;
       return renderDocument({
         website: snap.website,
         page,
+        pages,
         sections: page.sections || [],
-        locale: snap.website.locale_default || 'it'
+        navigation: snap.navigation || [],
+        locale: snap.website.locale_default || 'it',
+        basePath,
+        canonicalUrl: baseUrl ? `${baseUrl}${page.path === '/' ? '/' : page.path}` : '',
+        origin: baseUrl ? new URL(baseUrl).origin : ''
       });
     }
   };

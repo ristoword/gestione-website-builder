@@ -44,6 +44,9 @@
             "string",
             "null"
           ]
+        },
+        "showForm": {
+          "type": "boolean"
         }
       }
     },

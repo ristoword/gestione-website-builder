@@ -1,279 +1,321 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import {
-  FileText, Layers, Image, Menu, Palette, Search, Settings, Sparkles,
-  Monitor, Tablet, Smartphone, Eye, Save, Globe
+  ArrowLeft, ExternalLink, FileText, Globe, Inbox, Layers, Image, LayoutTemplate, Menu, Monitor,
+  Palette, PanelRight, Redo2, Search, Settings, Smartphone, Sparkles, Tablet, Undo2, X, Eye,
 } from 'lucide-react'
-import { api, Nav, Page, Section, Website } from '../api/client'
+import { api, Json, Nav, NavItem, Page, Section, Website } from '../api/client'
+import { setIt, setPath } from '../lib/content'
+import { useDocument } from '../editor/useDocument'
+import Preview, { Viewport } from '../editor/Preview'
 import Inspector from '../editor/Inspector'
-import LeftPanel from '../editor/LeftPanel'
+import { MenuPanel, PagesPanel, SectionsPanel } from '../editor/panels/Structure'
+import { AiPanel, DesignPanel, MessagesPanel, SeoPanel, SettingsPanel, TemplatesPanel } from '../editor/panels/Site'
+import { MediaLibrary } from '../ui/media'
+import { Button } from '../ui/kit'
 
-const LEFT_TABS = [
-  { id: 'pages', label: 'Pagine', icon: FileText },
-  { id: 'sections', label: 'Sezioni', icon: Layers },
-  { id: 'media', label: 'Media', icon: Image },
-  { id: 'menu', label: 'Menu', icon: Menu },
-  { id: 'design', label: 'Design', icon: Palette },
-  { id: 'seo', label: 'SEO', icon: Search },
-  { id: 'settings', label: 'Impostazioni', icon: Settings },
-  { id: 'ai', label: 'AI', icon: Sparkles },
+const TABS = [
+  ['sections', 'Sezioni', Layers],
+  ['pages', 'Pagine', FileText],
+  ['design', 'Stile', Palette],
+  ['menu', 'Menu', Menu],
+  ['media', 'Foto', Image],
+  ['templates', 'Modelli', LayoutTemplate],
+  ['seo', 'SEO', Search],
+  ['messages', 'Messaggi', Inbox],
+  ['ai', 'AI', Sparkles],
+  ['settings', 'Attività', Settings],
 ] as const
 
-type LeftTab = (typeof LEFT_TABS)[number]['id']
-type Viewport = 'desktop' | 'tablet' | 'mobile'
+type Tab = (typeof TABS)[number][0]
 
 export default function EditorPage() {
   const { websiteId = '' } = useParams()
   const [website, setWebsite] = useState<Website | null>(null)
   const [pages, setPages] = useState<Page[]>([])
-  const [pageId, setPageId] = useState('')
-  const [sections, setSections] = useState<Section[]>([])
   const [nav, setNav] = useState<Nav[]>([])
+  const [defaults, setDefaults] = useState<Record<string, Json>>({})
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [tab, setTab] = useState<LeftTab>('sections')
+  const [scrollToken, setScrollToken] = useState(0)
+  const [tab, setTab] = useState<Tab | null>(window.innerWidth >= 768 ? 'sections' : null)
+  const [inspector, setInspector] = useState(window.innerWidth >= 1100)
   const [viewport, setViewport] = useState<Viewport>('desktop')
   const [html, setHtml] = useState('')
-  const [status, setStatus] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [changes, setChanges] = useState(false)
   const [error, setError] = useState('')
-  const [previewMode, setPreviewMode] = useState(false)
-  const saveTimer = useRef<number | null>(null)
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [previewOnly, setPreviewOnly] = useState(false)
 
-  const selected = useMemo(
-    () => sections.find((s) => s.id === selectedId) || null,
-    [sections, selectedId]
-  )
+  const doc = useDocument(websiteId, setError)
+  const { sections, pageId } = doc
+  const page = pages.find((p) => p.id === pageId)
+  const selected = useMemo(() => sections.find((s) => s.id === selectedId) || null, [sections, selectedId])
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Operazione non riuscita')
 
-  const refreshPreview = useCallback(async (nextSections: Section[], sel: string | null, vp: Viewport, theme?: unknown) => {
-    if (!websiteId || !pageId) return
+  // ---- salvataggi del sito (tema, dati, menu, SEO) con un breve ritardo ----
+  const jobs = useRef(new Map<string, { timer: number; run: () => Promise<unknown> }>())
+  const [siteSaving, setSiteSaving] = useState(0)
+  const flushJob = useCallback(async (key: string) => {
+    const job = jobs.current.get(key)
+    if (!job) return
+    jobs.current.delete(key)
+    window.clearTimeout(job.timer)
     try {
-      const doc = await api.previewHtml(websiteId, {
-        pageId,
-        sections: nextSections,
-        selectedId: sel,
-        viewport: vp,
-        theme: theme || website?.theme,
-      })
-      setHtml(doc)
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Anteprima non disponibile')
+      await job.run()
+      setRevision((n) => n + 1)
+    } catch (e) {
+      fail(e)
     }
-  }, [websiteId, pageId, website?.theme])
-
-  async function loadAll() {
-    const data = await api.website(websiteId)
-    setWebsite(data.website)
-    const list = data.website.pages?.length ? data.website.pages : (await api.pages(websiteId)).pages
-    setPages(list)
-    const home = list.find((p) => p.is_home) || list[0]
-    if (home) {
-      setPageId(home.id)
-      const full = await api.page(websiteId, home.id)
-      setSections(full.page.sections || [])
-    }
-    try {
-      const n = await api.navigation(websiteId)
-      setNav(n.navigation || [])
-    } catch {
-      setNav([])
-    }
+    setSiteSaving(jobs.current.size)
+  }, [])
+  const later = (key: string, run: () => Promise<unknown>) => {
+    window.clearTimeout(jobs.current.get(key)?.timer)
+    jobs.current.set(key, { run, timer: window.setTimeout(() => flushJob(key), 600) })
+    setSiteSaving(jobs.current.size)
+  }
+  const flushAll = async () => {
+    const [ok] = await Promise.all([doc.flush(), ...[...jobs.current.keys()].map(flushJob)])
+    return ok
   }
 
+  const pendingSite = useRef<Partial<Website>>({})
+  function patchSite(patch: Partial<Website>) {
+    setWebsite((w) => (w ? { ...w, ...patch } : w))
+    pendingSite.current = { ...pendingSite.current, ...patch }
+    later('site', async () => {
+      const body = pendingSite.current
+      pendingSite.current = {}
+      await api.patchWebsite(websiteId, body)
+    })
+  }
+  function saveNav(location: string, items: NavItem[]) {
+    setNav((n) => [...n.filter((x) => x.location !== location), { location, items }])
+    later(`nav-${location}`, () => api.saveNavigation(websiteId, location, items))
+  }
+  function saveSeo(seo: Json) {
+    const id = pageId
+    setPages((list) => list.map((p) => (p.id === id ? { ...p, seo } : p)))
+    later(`seo-${id}`, () => api.patchPage(websiteId, id, { seo }))
+  }
+
+  // ---- caricamento ----
+  const openPage = useCallback(async (id: string) => {
+    const full = await api.page(websiteId, id)
+    doc.load(id, full.page.sections || [])
+    setSelectedId(null)
+  }, [websiteId, doc.load])
+
+  const reload = useCallback(async (keepPage?: string) => {
+    const [data, navigation] = await Promise.all([api.website(websiteId), api.navigation(websiteId)])
+    const list = data.website.pages || []
+    setWebsite(data.website)
+    setPages(list)
+    setNav(navigation.navigation)
+    const target = list.find((p) => p.id === keepPage) || list.find((p) => p.is_home) || list[0]
+    if (target) await openPage(target.id)
+    setRevision((n) => n + 1)
+  }, [websiteId, openPage])
+
   useEffect(() => {
-    loadAll().catch((e) => setError(e.message || 'Caricamento fallito'))
+    reload().catch(fail)
+    api.sectionTypes().then((d) => setDefaults(Object.fromEntries(d.sections.map((s) => [s.type, s.defaultContent])))).catch(fail)
   }, [websiteId])
 
+  // ---- anteprima ----
   useEffect(() => {
-    if (pageId && sections) {
-      refreshPreview(sections, selectedId, viewport)
-    }
-  }, [pageId, viewport, selectedId])
+    if (!pageId || !website) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      api.previewHtml(websiteId, { pageId, sections, theme: website.theme, viewport }, controller.signal)
+        .then(setHtml)
+        .catch((e) => e.name !== 'AbortError' && fail(e))
+    }, 200)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [pageId, sections, website?.theme, viewport, revision])
 
+  // Stato di pubblicazione, aggiornato dopo ogni salvataggio.
   useEffect(() => {
-    function onMsg(ev: MessageEvent) {
-      if (ev.data && ev.data.type === 'wb:select' && ev.data.id) {
-        setSelectedId(ev.data.id)
-        setTab('sections')
-      }
+    if (!website || doc.state !== 'saved' || siteSaving) return
+    api.publishStatus(websiteId).then((s) => setChanges(s.hasUnpublishedChanges)).catch(() => {})
+  }, [doc.state, siteSaving, revision, website?.status])
+
+  // ---- messaggi dall'anteprima e scorciatoie ----
+  const handlers = useRef({ message: (_: MessageEvent) => {}, key: (_: KeyboardEvent) => {} })
+  const shortcut = (key: string, shift: boolean) => {
+    if (key === 's') flushAll()
+    else if (key === 'y' || (key === 'z' && shift)) doc.redo()
+    else if (key === 'z') doc.undo()
+  }
+  handlers.current.message = (ev) => {
+    if (ev.origin !== window.location.origin && ev.origin !== 'null') return
+    const data = ev.data || {}
+    if (data.type === 'wb:select') {
+      setSelectedId(data.id)
+      if (window.innerWidth >= 768) setTab('sections')
+    } else if (data.type === 'wb:key') {
+      shortcut(data.key, data.shift)
+    } else if (data.type === 'wb:edit') {
+      const list = doc.current.current.sections
+      const section = list.find((s) => s.id === data.id)
+      if (!section) return
+      let changed = false
+      const content = setPath(section.content, String(data.path).split('.'), (old) => {
+        const before = typeof old === 'string' ? old : old?.it ?? ''
+        changed = before !== data.value
+        return data.raw ? data.value : setIt(old, data.value)
+      })
+      if (changed) doc.change(list.map((s) => (s.id === data.id ? { ...s, content } : s)))
     }
-    window.addEventListener('message', onMsg)
-    return () => window.removeEventListener('message', onMsg)
+  }
+  handlers.current.key = (e) => {
+    const key = e.key.toLowerCase()
+    if (!(e.ctrlKey || e.metaKey) || !['z', 'y', 's'].includes(key)) return
+    const typing = (e.target as HTMLElement).matches('input, textarea')
+    if (typing && key !== 's') return
+    e.preventDefault()
+    shortcut(key, e.shiftKey)
+  }
+  useEffect(() => {
+    const message = (e: MessageEvent) => handlers.current.message(e)
+    const key = (e: KeyboardEvent) => handlers.current.key(e)
+    window.addEventListener('message', message)
+    window.addEventListener('keydown', key)
+    return () => { window.removeEventListener('message', message); window.removeEventListener('keydown', key) }
   }, [])
 
-  async function selectPage(id: string) {
-    setPageId(id)
-    const full = await api.page(websiteId, id)
-    setSections(full.page.sections || [])
-    setSelectedId(null)
-    setPages((prev) => prev.map((p) => (p.id === id ? { ...p, ...full.page } : p)))
-  }
-
-  function schedulePreview(next: Section[]) {
-    if (saveTimer.current) window.clearTimeout(saveTimer.current)
-    saveTimer.current = window.setTimeout(() => refreshPreview(next, selectedId, viewport), 250)
-  }
-
-  async function saveSelected(patch: Partial<Section>) {
-    if (!selected || !pageId) return
-    const next = sections.map((s) => (s.id === selected.id ? { ...s, ...patch, content: patch.content || s.content, design: patch.design || s.design, layout: patch.layout || s.layout, settings: patch.settings || s.settings } : s))
-    setSections(next)
-    schedulePreview(next)
+  /** Esegue un'operazione che cambia la struttura del sito, dopo aver salvato. */
+  async function run(action: () => Promise<unknown>, done?: string) {
+    setError('')
+    setBusy(true)
     try {
-      const res = await api.patchSection(websiteId, pageId, selected.id, patch)
-      setSections((cur) => cur.map((s) => (s.id === selected.id ? res.section : s)))
-      setStatus('Salvato')
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Salvataggio non riuscito')
+      if (!(await flushAll())) return
+      await action()
+      if (done) {
+        setNotice(done)
+        window.setTimeout(() => setNotice(''), 4000)
+      }
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
     }
   }
 
-  async function addSection(type: string) {
-    if (!pageId) return
-    const res = await api.createSection(websiteId, pageId, { type })
-    const next = [...sections, res.section]
-    setSections(next)
-    setSelectedId(res.section.id)
-    refreshPreview(next, res.section.id, viewport)
-  }
-
-  async function saveAll() {
-    setStatus('Salvataggio...')
-    if (website) {
-      await api.patchWebsite(websiteId, { name: website.name, theme: website.theme, settings: website.settings })
-    }
-    setStatus('Salvato')
-  }
-
-  const width = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : '100%'
-
-  if (error && !website) {
-    return <div className="p-8 text-red-400">{error}</div>
-  }
   if (!website) {
-    return <div className="h-screen flex items-center justify-center text-slate-400">Caricamento editor…</div>
+    return <div className="flex h-screen items-center justify-center text-slate-400">{error || 'Caricamento editor…'}</div>
   }
+
+  const select = (id: string) => { setSelectedId(id); setScrollToken((n) => n + 1) }
+  const published = website.status === 'published'
+  const saving = doc.state !== 'saved' || siteSaving > 0
+  const saveLabel = doc.state === 'error' ? 'Non salvato' : saving ? 'Salvataggio…' : 'Salvato'
+
+  const panel = tab && {
+    sections: <SectionsPanel sections={sections} selectedId={selectedId} defaults={defaults} onSelect={select} onChange={(next) => doc.change(next)} />,
+    pages: (
+      <PagesPanel pages={pages} pageId={pageId}
+        onSelect={(id) => run(() => openPage(id))}
+        onCreate={(title) => run(async () => { const res = await api.createPage(websiteId, title); await reload(res.page.id) })}
+        onRename={(p, title, slug) => run(async () => { await api.patchPage(websiteId, p.id, { title, slug: p.is_home ? undefined : slug }); await reload(p.id) })}
+        onDuplicate={(id) => run(async () => { const res = await api.duplicatePage(websiteId, id); await reload(res.page.id) })}
+        onDelete={(p) => run(async () => { await api.deletePage(websiteId, p.id); await reload(p.id === pageId ? undefined : pageId) }, 'Pagina eliminata')}
+      />
+    ),
+    design: <DesignPanel website={website} onSite={patchSite} />,
+    menu: <MenuPanel nav={nav} pages={pages} sections={sections} onSave={saveNav} />,
+    media: <MediaLibrary websiteId={websiteId} />,
+    templates: (
+      <TemplatesPanel websiteId={websiteId} key={revision} published={published}
+        onApply={(t) => window.confirm(`Applicare “${t.name}”? Pagine e testi attuali vengono sostituiti (ne salvo una copia nella cronologia).`) &&
+          run(async () => { await api.applyTemplate(websiteId, t.id); await reload() }, 'Modello applicato')}
+        onRestore={(v) => window.confirm(v.kind === 'publish' ? 'Ripristinare questa versione? Torna subito ONLINE.' : 'Ripristinare questa bozza?') &&
+          run(async () => { await api.rollback(websiteId, v.id); await reload() }, 'Versione ripristinata')}
+        onUnpublish={() => window.confirm('Mettere offline il sito?') && run(async () => { await api.unpublish(websiteId); await reload(pageId) }, 'Sito offline')}
+      />
+    ),
+    seo: <SeoPanel website={website} onSite={patchSite} page={page} sections={sections} onSeo={saveSeo} />,
+    messages: <MessagesPanel websiteId={websiteId} />,
+    ai: <AiPanel websiteId={websiteId} onAdd={(list: Section[]) => {
+      const footer = sections.findIndex((s) => s.type === 'footer')
+      const at = footer >= 0 ? footer : sections.length
+      doc.change([...sections.slice(0, at), ...list, ...sections.slice(at)])
+    }} />,
+    settings: <SettingsPanel website={website} onSite={patchSite} />,
+  }[tab]
 
   return (
-    <div className="h-screen flex flex-col bg-surface-950 text-slate-100">
-      <header className="h-14 border-b border-white/10 flex items-center px-3 gap-2 shrink-0">
-        <a href="/account#siti" className="text-xs text-slate-400 hover:text-white mr-2">Area clienti</a>
-        <strong className="truncate max-w-[180px]">{website.name}</strong>
-        <span className="text-xs px-2 py-0.5 rounded bg-white/10">{website.status === 'published' ? 'Pubblicato' : 'Bozza'}</span>
+    <div className="flex h-screen flex-col bg-surface-950 text-slate-100">
+      <header className="flex h-14 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/10 px-3">
+        <Link to="/" title="I miei siti" className="rounded-lg p-2 hover:bg-white/10"><ArrowLeft size={16} /></Link>
+        <div className="mr-1 min-w-0">
+          <strong className="block max-w-[180px] truncate text-sm">{website.name}</strong>
+          <span className={`text-xs ${doc.state === 'error' ? 'text-red-300' : 'text-slate-500'}`}>{saveLabel}</span>
+        </div>
+        <select aria-label="Pagina" className="max-w-[170px] rounded-lg border border-white/10 bg-surface-900 px-2 py-1.5 text-sm" value={pageId} onChange={(e) => run(() => openPage(e.target.value))}>
+          {pages.map((p) => <option key={p.id} value={p.id}>{p.title || p.slug}</option>)}
+        </select>
         <div className="ml-auto flex items-center gap-1">
-          {([
-            ['desktop', Monitor, 'Desktop'],
-            ['tablet', Tablet, 'Tablet'],
-            ['mobile', Smartphone, 'Mobile'],
-          ] as const).map(([id, Icon, label]) => (
-            <button
-              key={id}
-              title={label}
-              onClick={() => setViewport(id)}
-              className={`p-2 rounded-lg ${viewport === id ? 'bg-brand-600' : 'hover:bg-white/10'}`}
-            >
-              <Icon size={16} />
-            </button>
+          <Button variant="ghost" title="Annulla (Ctrl+Z)" disabled={!doc.canUndo} onClick={doc.undo}><Undo2 size={16} /></Button>
+          <Button variant="ghost" title="Ripeti (Ctrl+Y)" disabled={!doc.canRedo} onClick={doc.redo}><Redo2 size={16} /></Button>
+          <span className="mx-1 h-6 w-px bg-white/10" />
+          {([['desktop', Monitor, 'Computer'], ['tablet', Tablet, 'Tablet'], ['mobile', Smartphone, 'Telefono']] as const).map(([id, Icon, name]) => (
+            <Button key={id} variant={viewport === id ? 'primary' : 'ghost'} title={name} onClick={() => setViewport(id)}><Icon size={16} /></Button>
           ))}
-          <button
-            title="Anteprima"
-            onClick={() => setPreviewMode((v) => !v)}
-            className={`p-2 rounded-lg ${previewMode ? 'bg-brand-600' : 'hover:bg-white/10'}`}
-          >
-            <Eye size={16} />
-          </button>
-          <button onClick={saveAll} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm">
-            <Save size={14} /> Salva
-          </button>
-          <button
-            onClick={async () => {
-              try {
-                setStatus('Pubblicazione...')
-                const res = await api.publish(websiteId)
-                setWebsite(res.website)
-                setStatus('Sito pubblicato')
-              } catch (e: unknown) {
-                setError(e instanceof Error ? e.message : 'Pubblicazione non riuscita')
-              }
-            }}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-sm"
-          >
-            <Globe size={14} /> Pubblica
-          </button>
+          <Button variant={previewOnly ? 'primary' : 'ghost'} title="Nascondi pannelli" onClick={() => setPreviewOnly((v) => !v)}><Eye size={16} /></Button>
+          <Button variant="ghost" title="Proprietà sezione" onClick={() => setInspector((v) => !v)}><PanelRight size={16} /></Button>
+          {published && (
+            <a href={website.publicPath} target="_blank" rel="noreferrer" className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm text-slate-300 hover:bg-white/10">
+              <ExternalLink size={14} /> Vedi sito
+            </a>
+          )}
+          <Button variant="primary" disabled={busy || (published && !changes && !saving)} onClick={() => run(async () => {
+            const res = await api.publish(websiteId)
+            setWebsite((w) => ({ ...w!, ...res.website, publicPath: w!.publicPath }))
+            setChanges(false)
+          }, 'Sito pubblicato')}>
+            <Globe size={14} /> {!published ? 'Pubblica' : changes || saving ? 'Pubblica modifiche' : 'Online ✓'}
+          </Button>
         </div>
       </header>
-      {status && <div className="text-xs text-center py-1 bg-emerald-500/10 text-emerald-300">{status}</div>}
-      {error && website && <div className="text-xs text-center py-1 bg-red-500/10 text-red-300">{error}</div>}
 
-      <div className="flex flex-1 min-h-0">
-        {!previewMode && (
-          <aside className="w-72 border-r border-white/10 flex flex-col bg-surface-900">
-            <nav className="grid grid-cols-4 gap-1 p-2 border-b border-white/10">
-              {LEFT_TABS.map((item) => {
-                const Icon = item.icon
-                return (
-                  <button
-                    key={item.id}
-                    title={item.label}
-                    onClick={() => setTab(item.id)}
-                    className={`flex flex-col items-center gap-1 py-2 rounded-lg text-[10px] ${tab === item.id ? 'bg-brand-600' : 'hover:bg-white/10 text-slate-400'}`}
-                  >
-                    <Icon size={14} />
-                    {item.label}
-                  </button>
-                )
-              })}
+      {error && (
+        <div role="alert" className="flex items-center justify-center gap-2 bg-red-500/15 py-1.5 text-sm text-red-200">
+          {error}
+          <button type="button" aria-label="Chiudi avviso" onClick={() => setError('')}><X size={14} /></button>
+        </div>
+      )}
+      {notice && <div role="status" className="bg-emerald-500/15 py-1.5 text-center text-sm text-emerald-200">{notice}</div>}
+
+      <div className="relative flex min-h-0 flex-1">
+        {!previewOnly && (
+          <>
+            <nav className="flex w-16 shrink-0 flex-col gap-1 overflow-y-auto border-r border-white/10 bg-surface-900 p-1.5">
+              {TABS.map(([id, name, Icon]) => (
+                <button key={id} type="button" onClick={() => setTab(tab === id ? null : id)}
+                  className={`flex flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium ${tab === id ? 'bg-brand-600' : 'text-slate-400 hover:bg-white/10'}`}>
+                  <Icon size={17} />{name}
+                </button>
+              ))}
             </nav>
-            <div className="flex-1 overflow-auto p-3">
-              <LeftPanel
-                tab={tab}
-                website={website}
-                pages={pages}
-                pageId={pageId}
-                sections={sections}
-                selectedId={selectedId}
-                nav={nav}
-                onSelectPage={selectPage}
-                onSelectSection={(id) => { setSelectedId(id); setTab('sections') }}
-                onAddSection={addSection}
-                onCreatePage={async (title) => {
-                  const res = await api.createPage(websiteId, { title })
-                  setPages((p) => [...p, res.page])
-                  selectPage(res.page.id)
-                }}
-                onPatchWebsite={async (patch) => {
-                  const res = await api.patchWebsite(websiteId, patch)
-                  setWebsite(res.website)
-                  refreshPreview(sections, selectedId, viewport, res.website.theme)
-                }}
-                onPatchPage={async (patch) => {
-                  if (!pageId) return
-                  const res = await api.patchPage(websiteId, pageId, patch)
-                  setPages((prev) => prev.map((p) => (p.id === pageId ? res.page : p)))
-                }}
-                onSaveNav={async (location, items) => {
-                  const res = await api.saveNavigation(websiteId, { location, items })
-                  setNav((prev) => {
-                    const rest = prev.filter((n) => n.location !== location)
-                    return [...rest, res.navigation]
-                  })
-                }}
-                onReload={() => loadAll().catch((e) => setError(e.message || 'Ricaricamento fallito'))}
-              />
-            </div>
-          </aside>
+            {tab && (
+              <aside className="absolute bottom-0 left-16 top-0 z-20 w-72 overflow-auto border-r border-white/10 bg-surface-900 p-3 md:static">
+                <h2 className="mb-3 text-sm font-semibold">{TABS.find((t) => t[0] === tab)![1]}</h2>
+                {panel}
+              </aside>
+            )}
+          </>
         )}
 
-        <main className="flex-1 bg-slate-200/10 flex justify-center overflow-auto p-4">
-          <div
-            className="bg-white shadow-2xl overflow-hidden transition-all"
-            style={{ width, maxWidth: '100%', height: '100%' }}
-          >
-            <iframe title="Anteprima sito" className="w-full h-full border-0" srcDoc={html} />
-          </div>
+        <main className="min-w-0 flex-1 bg-slate-800/40 p-3">
+          <Preview html={html} pageId={pageId} viewport={viewport} selectedId={previewOnly ? null : selectedId} scrollToken={scrollToken} />
         </main>
 
-        {!previewMode && (
-          <aside className="w-80 border-l border-white/10 bg-surface-900 overflow-auto">
-            <Inspector section={selected} onChange={saveSelected} />
+        {!previewOnly && inspector && (
+          <aside className="absolute bottom-0 right-0 top-0 z-10 w-80 max-w-[85vw] overflow-auto border-l border-white/10 bg-surface-900 lg:static">
+            <Inspector websiteId={websiteId} section={selected}
+              onChange={(next) => doc.change(sections.map((s) => (s.id === next.id ? next : s)), next.id)} />
           </aside>
         )}
       </div>
