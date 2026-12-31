@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { domainId } = require('../ids');
+const { isProduction } = require('../../../utils/env');
 const { HttpError } = require('../utils/http-error');
 const { createDomainsRepository } = require('../repositories/domains.repository');
 
@@ -68,7 +69,7 @@ function createDomainsService(db) {
         throw new HttpError(400, 'La verifica TXT vale solo per i domini personalizzati');
       }
       // Il token presentato dal client vale solo in sviluppo (stub): in produzione conta il DNS.
-      const stub = process.env.WEBSITE_BUILDER_DNS_STUB === 'true' && process.env.NODE_ENV !== 'production';
+      const stub = process.env.WEBSITE_BUILDER_DNS_STUB === 'true' && !isProduction();
       let txtOk = stub && presentedToken === row.verification_token;
       if (!stub) {
         try {

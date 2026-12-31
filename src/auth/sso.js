@@ -1,10 +1,11 @@
 const crypto = require('crypto');
+const { isProduction } = require('../utils/env');
 
 function ssoSecret() {
   const configured = process.env.WEBSITE_BUILDER_SSO_SECRET || process.env.SESSION_SECRET;
   if (configured) return configured;
   // In produzione un segreto noto permetterebbe di falsificare l'accesso: SSO disattivato.
-  return process.env.NODE_ENV === 'production' ? null : 'wb-sso-dev';
+  return isProduction() ? null : 'wb-sso-dev';
 }
 
 function signLaunchUrl(user, appUrl, returnPath) {

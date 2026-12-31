@@ -22,7 +22,7 @@ const { rateLimit } = require('./src/modules/website-builder/utils/rate-limit');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const isProduction = process.env.NODE_ENV === 'production';
+const isProduction = require('./src/utils/env').isProduction();
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const GS_BASE = (process.env.GESTIONE_SEMPLIFICATA_BASE_URL || '').replace(/\/$/, '');
 
