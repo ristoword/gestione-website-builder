@@ -105,6 +105,34 @@ function createSectionsService(db) {
       return repo.update(tenantId, sectionIdValue, next);
     },
 
+    /** Sostituisce l'intera pagina (salvataggio automatico, annulla/ripeti). */
+    replaceAll(tenantId, websiteId, pageIdValue, input) {
+      requirePage(tenantId, websiteId, pageIdValue);
+      if (!Array.isArray(input) || input.length > 60) {
+        throw new HttpError(400, 'Elenco sezioni non valido (massimo 60)');
+      }
+      const existing = new Set(repo.listByPage(tenantId, pageIdValue).map((s) => s.id));
+      const seen = new Set();
+      const sections = input.map((raw, index) => {
+        const section = toValidatable(raw || {});
+        if (!SECTION_TYPES.includes(section.type)) throw new HttpError(400, 'Tipo di sezione non valido');
+        if (!/^sec_[a-z0-9_]{6,40}$/i.test(section.id || '') || seen.has(section.id) || (!existing.has(section.id) && repo.findById(section.id))) {
+          section.id = sectionId();
+        }
+        seen.add(section.id);
+        const check = validateSection(section);
+        if (!check.valid) throw new HttpError(400, `Sezione ${section.type} non valida`, { errors: check.errors });
+        return { ...section, sort_order: index };
+      });
+      db.transaction(() => {
+        for (const id of existing) repo.remove(tenantId, id);
+        for (const s of sections) {
+          repo.insert({ ...s, page_id: pageIdValue, website_id: websiteId, tenant_id: tenantId });
+        }
+      })();
+      return repo.listByPage(tenantId, pageIdValue);
+    },
+
     remove(tenantId, websiteId, pageIdValue, sectionIdValue) {
       requirePage(tenantId, websiteId, pageIdValue);
       const current = repo.findByIdForTenant(tenantId, sectionIdValue);

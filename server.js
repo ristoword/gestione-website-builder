@@ -17,10 +17,12 @@ const { requireCustomerAuth } = require('./src/middlewares/auth.middleware');
 const { getDb } = require('./src/modules/website-builder/db/sqlite');
 const { createLocalUsers } = require('./src/auth/local-users');
 const { verifyLaunch } = require('./src/auth/sso');
+const { SqliteSessionStore } = require('./src/auth/sqlite-session-store');
+const { rateLimit } = require('./src/modules/website-builder/utils/rate-limit');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const isProduction = process.env.NODE_ENV === 'production';
+const isProduction = require('./src/utils/env').isProduction();
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const GS_BASE = (process.env.GESTIONE_SEMPLIFICATA_BASE_URL || '').replace(/\/$/, '');
 
@@ -28,21 +30,39 @@ app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: '8mb' }));
 app.use(express.urlencoded({ extended: false }));
+
+let sessionSecret = process.env.SESSION_SECRET;
+if (!sessionSecret) {
+  if (isProduction) {
+    console.warn('[website-builder] SESSION_SECRET mancante: uso un segreto casuale, i login decadono a ogni riavvio.');
+    sessionSecret = require('crypto').randomBytes(32).toString('hex');
+  } else {
+    sessionSecret = 'dev-website-builder-non-usare-in-produzione';
+  }
+}
+let sessionStore;
+try {
+  sessionStore = new SqliteSessionStore(getDb());
+} catch (err) {
+  console.error('[website-builder] sessioni in memoria:', err && err.message);
+}
 app.use(
   session({
     name: 'wb.sid',
-    secret: process.env.SESSION_SECRET || 'dev-website-builder-non-usare-in-produzione',
+    secret: sessionSecret,
+    store: sessionStore,
     resave: false,
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
       sameSite: 'lax',
-      secure: isProduction
+      secure: isProduction,
+      maxAge: 14 * 24 * 60 * 60 * 1000
     }
   })
 );
 
-if (process.env.WEBSITE_BUILDER_DEV_TENANT_ID) {
+if (process.env.WEBSITE_BUILDER_DEV_TENANT_ID && !isProduction) {
   app.use((req, _res, next) => {
     if (!req.session.user) {
       req.session.user = {
@@ -101,7 +121,18 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ user: req.session.user });
 });
 
-app.post('/api/auth/register', (req, res) => {
+const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: 'Troppi tentativi. Riprova tra qualche minuto.' });
+
+/** Nuovo identificativo di sessione al login (anti session fixation). */
+function signIn(req, res, user, status) {
+  req.session.regenerate((err) => {
+    if (err) return res.status(500).json({ success: false, error: 'Errore di sessione' });
+    req.session.user = user;
+    res.status(status).json({ success: true, user });
+  });
+}
+
+app.post('/api/auth/register', authLimit, (req, res) => {
   if (!localUsers) return res.status(503).json({ success: false, error: 'Database non disponibile' });
   try {
     const user = localUsers.create({
@@ -109,19 +140,17 @@ app.post('/api/auth/register', (req, res) => {
       password: req.body && req.body.password,
       name: req.body && req.body.name
     });
-    req.session.user = user;
-    res.status(201).json({ success: true, user });
+    signIn(req, res, user, 201);
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message || 'Errore' });
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', authLimit, (req, res) => {
   if (!localUsers) return res.status(503).json({ success: false, error: 'Database non disponibile' });
   const user = localUsers.authenticate(req.body && req.body.email, req.body && req.body.password);
   if (!user) return res.status(401).json({ success: false, error: 'Email o password non corretti' });
-  req.session.user = user;
-  res.json({ success: true, user });
+  signIn(req, res, user, 200);
 });
 
 app.get('/api/auth/logout', (req, res) => {

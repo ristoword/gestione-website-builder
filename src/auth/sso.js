@@ -1,7 +1,11 @@
 const crypto = require('crypto');
+const { isProduction } = require('../utils/env');
 
 function ssoSecret() {
-  return process.env.WEBSITE_BUILDER_SSO_SECRET || process.env.SESSION_SECRET || 'wb-sso-dev';
+  const configured = process.env.WEBSITE_BUILDER_SSO_SECRET || process.env.SESSION_SECRET;
+  if (configured) return configured;
+  // In produzione un segreto noto permetterebbe di falsificare l'accesso: SSO disattivato.
+  return isProduction() ? null : 'wb-sso-dev';
 }
 
 function signLaunchUrl(user, appUrl, returnPath) {
@@ -22,7 +26,7 @@ function signLaunchUrl(user, appUrl, returnPath) {
 }
 
 function verifyLaunch(p, s) {
-  if (!p || !s) return null;
+  if (!p || !s || !ssoSecret()) return null;
   const expected = crypto.createHmac('sha256', ssoSecret()).update(String(p)).digest('hex');
   const a = Buffer.from(String(s));
   const b = Buffer.from(expected);

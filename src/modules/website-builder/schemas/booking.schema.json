@@ -44,6 +44,9 @@
         },
         "cta": {
           "$ref": "https://gestionesemplificata.com/schemas/website-builder/common.json#/$defs/cta"
+        },
+        "body": {
+          "$ref": "https://gestionesemplificata.com/schemas/website-builder/common.json#/$defs/i18nString"
         }
       }
     },

@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { domainId } = require('../ids');
+const { isProduction } = require('../../../utils/env');
 const { HttpError } = require('../utils/http-error');
 const { createDomainsRepository } = require('../repositories/domains.repository');
 
@@ -67,8 +68,10 @@ function createDomainsService(db) {
       if (row.type !== 'custom') {
         throw new HttpError(400, 'La verifica TXT vale solo per i domini personalizzati');
       }
-      let txtOk = presentedToken && presentedToken === row.verification_token;
-      if (!txtOk && process.env.WEBSITE_BUILDER_DNS_STUB !== 'true') {
+      // Il token presentato dal client vale solo in sviluppo (stub): in produzione conta il DNS.
+      const stub = process.env.WEBSITE_BUILDER_DNS_STUB === 'true' && !isProduction();
+      let txtOk = stub && presentedToken === row.verification_token;
+      if (!stub) {
         try {
           const dns = require('node:dns').promises;
           const name = `_gestione-wb.${row.host}`;
@@ -90,10 +93,10 @@ function createDomainsService(db) {
   };
 }
 
-function sitemapXml(website, pages) {
-  const host = `${website.slug}.${ROOT()}`;
+function sitemapXml(website, pages, baseUrl) {
+  const base = baseUrl || `https://${website.slug}.${ROOT()}`;
   const urls = (pages || [])
-    .map((p) => `  <url><loc>https://${host}${p.path || '/'}</loc></url>`)
+    .map((p) => `  <url><loc>${base}${p.path || '/'}</loc></url>`)
     .join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }

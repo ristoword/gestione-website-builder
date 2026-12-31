@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { volumePath } = require('../../../utils/env');
 
 let singleton = null;
 let engine = null;
@@ -21,6 +22,8 @@ function projectRoot() {
 function resolveSqlitePath() {
   const override = (process.env.WEBSITE_BUILDER_SQLITE_PATH || '').trim();
   if (override) return override;
+  const volume = volumePath();
+  if (volume) return path.join(volume, 'website-builder.sqlite');
   return path.join(projectRoot(), 'data', 'website-builder.sqlite');
 }
 

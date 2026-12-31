@@ -25,6 +25,8 @@ const { createAiService } = require('./services/ai.service');
 const { fetchConnectedData } = require('./integrations/ristosimply.client');
 const { wrapAsync, sendError } = require('./utils/http-error');
 const { listSectionTypes, getSectionMeta } = require('./config/section-registry');
+const { presetContent } = require('./config/content-presets');
+const { createFormsRepository } = require('./repositories/forms.repository');
 
 function memoryUpload() {
   try {
@@ -52,6 +54,7 @@ function createRouter({ db }) {
   const domainsService = createDomainsService(db);
   const aiService = createAiService(db);
   const upload = memoryUpload();
+  const forms = createFormsRepository(db);
 
   router.get('/health', healthController.health);
   router.get('/status', healthController.status);
@@ -67,7 +70,8 @@ function createRouter({ db }) {
     const website = templatesService.apply(req.tenantId, req.website, req.body && req.body.templateId, {
       confirm: Boolean(req.body && req.body.confirm),
       entitlements: req.entitlements,
-      websitesService
+      websitesService,
+      publishingService
     });
     res.json({ website });
   }));
@@ -77,7 +81,12 @@ function createRouter({ db }) {
   });
 
   router.get('/sections', ...authTenant, (_req, res) => {
-    res.json({ sections: listSectionTypes().map(getSectionMeta) });
+    res.json({
+      sections: listSectionTypes().map((type) => {
+        const meta = getSectionMeta(type);
+        return { ...meta, defaultContent: presetContent(type, 'generico', '') || meta.defaultContent };
+      })
+    });
   });
 
   router.get('/websites', ...authTenant, websitesController.list);
@@ -105,6 +114,27 @@ function createRouter({ db }) {
     ...ownedSite,
     sectionsController.remove
   );
+
+  router.put('/websites/:id/pages/:pageId/content', ...ownedSite, wrapAsync(async (req, res) => {
+    res.json({
+      sections: sectionsService.replaceAll(req.tenantId, req.website.id, req.params.pageId, req.body && req.body.sections)
+    });
+  }));
+  router.post('/websites/:id/pages/:pageId/duplicate', ...ownedSite, wrapAsync(async (req, res) => {
+    res.status(201).json({ page: pagesService.duplicate(req.tenantId, req.website, req.params.pageId, req.entitlements) });
+  }));
+  router.get('/websites/:id/publish-status', ...ownedSite, wrapAsync(async (req, res) => {
+    res.json(publishingService.status(req.tenantId, req.website));
+  }));
+  router.get('/websites/:id/messages', ...ownedSite, wrapAsync(async (req, res) => {
+    res.json({ messages: forms.list(req.tenantId, req.website.id) });
+  }));
+  router.delete('/websites/:id/messages/:messageId', ...ownedSite, wrapAsync(async (req, res) => {
+    if (!forms.remove(req.tenantId, req.website.id, req.params.messageId)) {
+      return res.status(404).json({ error: 'Messaggio non trovato' });
+    }
+    res.json({ deleted: true });
+  }));
 
   router.get('/websites/:id/pages/:pageId/preview', ...ownedSite, previewController.pagePreview);
   router.post('/websites/:id/preview', ...ownedSite, previewController.livePreview);
@@ -204,7 +234,7 @@ function createRouter({ db }) {
   });
 
   router.post('/websites/:id/ai/generate', ...ownedSite, wrapAsync(async (req, res) => {
-    const job = aiService.generate(
+    const job = await aiService.generate(
       req.tenantId,
       req.website.id,
       req.body && req.body.prompt,

@@ -55,6 +55,7 @@ function createPagesRepository(db) {
       updated_at = @updated_at
     WHERE id = @id AND tenant_id = @tenant_id
   `);
+  const deleteStmt = db.prepare('DELETE FROM pages WHERE id = ? AND tenant_id = ?');
   const deleteByWebsiteStmt = db.prepare('DELETE FROM pages WHERE website_id = ? AND tenant_id = ?');
   const upsertI18nStmt = db.prepare(`
     INSERT INTO page_i18n (

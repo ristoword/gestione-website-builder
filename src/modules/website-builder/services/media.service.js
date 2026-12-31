@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { mediaId } = require('../ids');
+const { volumePath } = require('../../../utils/env');
 const { HttpError } = require('../utils/http-error');
 const { createMediaRepository } = require('../repositories/media.repository');
 
@@ -15,6 +16,8 @@ const ALLOWED = {
 function mediaRoot() {
   const override = (process.env.WB_MEDIA_ROOT || '').trim();
   if (override) return override;
+  const volume = volumePath();
+  if (volume) return path.join(volume, 'website-media');
   return path.join(__dirname, '..', '..', '..', '..', 'storage', 'website-media');
 }
 

@@ -11,22 +11,19 @@ function t(i18n, locale) {
   const loc = locale || 'it';
   if (i18n == null) return '';
   if (typeof i18n === 'string') return i18n;
-  return i18n[loc] || i18n.it || i18n.en || Object.values(i18n)[0] || '';
+  return i18n[loc] ?? i18n.it ?? i18n.en ?? Object.values(i18n)[0] ?? '';
 }
 
 function safeHref(href) {
   const s = String(href || '').trim();
   if (!s) return '#';
-  if (
-    s.startsWith('#') ||
-    s.startsWith('/') ||
-    s.startsWith('https://') ||
-    s.startsWith('mailto:') ||
-    s.startsWith('tel:')
-  ) {
-    return s;
-  }
-  return '#';
+  return /^(#|\/|https?:\/\/|mailto:|tel:)/i.test(s) ? s : '#';
+}
+
+/** Solo URL https assoluti per iframe incorporati. */
+function safeEmbed(url) {
+  const s = String(url || '').trim();
+  return /^https:\/\/[^\s"'<>]+$/i.test(s) ? s : '';
 }
 
 function visibilityClass(settings) {
@@ -38,4 +35,4 @@ function visibilityClass(settings) {
   return parts.join(' ');
 }
 
-module.exports = { escapeHtml, t, safeHref, visibilityClass };
+module.exports = { escapeHtml, t, safeHref, safeEmbed, visibilityClass };

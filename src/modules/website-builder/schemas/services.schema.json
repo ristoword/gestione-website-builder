@@ -47,6 +47,9 @@
               },
               "mediaId": {
                 "$ref": "https://gestionesemplificata.com/schemas/website-builder/common.json#/$defs/mediaId"
+              },
+              "price": {
+                "type": "string"
               }
             }
           }

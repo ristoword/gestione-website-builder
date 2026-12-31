@@ -1,96 +1,76 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { api, Website } from '../api/client'
+import { Link, useNavigate } from 'react-router-dom'
+import { ExternalLink, Trash2 } from 'lucide-react'
+import { api, Template, Website } from '../api/client'
+import { Button, inputClass } from '../ui/kit'
 
 export default function SitesList() {
-  const [sites, setSites] = useState<Website[]>([])
-  const [templates, setTemplates] = useState<{ id: string; name: string; folder?: string }[]>([])
-  const [error, setError] = useState('')
-  const [name, setName] = useState('Il mio sito')
+  const navigate = useNavigate()
+  const [sites, setSites] = useState<Website[] | null>(null)
+  const [templates, setTemplates] = useState<Template[]>([])
   const [templateId, setTemplateId] = useState('')
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Errore')
 
-  async function load() {
-    try {
-      const data = await api.websites()
-      setSites(data.websites || [])
-      const tpl = await api.templates()
-      setTemplates(tpl.templates || [])
-      if (tpl.templates && tpl.templates[0] && !templateId) setTemplateId(tpl.templates[0].id)
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Errore')
-    }
-  }
-
+  const load = () => api.websites().then((d) => setSites(d.websites)).catch(fail)
   useEffect(() => {
     load()
+    api.templates().then((d) => setTemplates(d.templates)).catch(fail)
   }, [])
 
   async function create() {
     setBusy(true)
     setError('')
     try {
-      const data = await api.createWebsite(name)
-      if (templateId) {
-        await api.applyTemplate(data.website.id, templateId)
-      }
-      window.location.href = `/builder/${data.website.id}`
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Impossibile creare il sito')
+      const { website } = await api.createWebsite(name.trim() || 'Il mio sito')
+      if (templateId) await api.applyTemplate(website.id, templateId)
+      navigate(`/${website.id}`)
+    } catch (e) {
+      fail(e)
+      load()
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="min-h-screen p-8 max-w-3xl mx-auto">
-      <h1 className="font-serif text-3xl mb-2">I miei siti</h1>
-      <p className="text-slate-400 mb-8">Website Builder Gestione Semplificata</p>
-      {error && <p className="text-red-400 mb-4">{error}</p>}
-      <div className="glass rounded-2xl p-4 mb-6 space-y-3">
-        <input
-          className="w-full bg-surface-950 rounded-lg px-3 py-2 border border-white/10"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Nome del sito"
-        />
-        <select
-          className="w-full bg-surface-950 rounded-lg px-3 py-2 border border-white/10"
-          value={templateId}
-          onChange={(e) => setTemplateId(e.target.value)}
-        >
-          <option value="">Senza template</option>
-          {templates.map((t) => (
-            <option key={t.id} value={t.id}>{t.name}{t.folder ? ` (${t.folder})` : ''}</option>
-          ))}
-        </select>
-        <button
-          onClick={create}
-          disabled={busy}
-          className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-50"
-        >
-          Crea sito
-        </button>
-      </div>
-      <div className="space-y-3">
-        {sites.map((s) => (
-          <Link
-            key={s.id}
-            to={`/${s.id}`}
-            className="glass rounded-2xl p-4 flex justify-between items-center hover:border-brand-500/40"
-          >
-            <div>
-              <div className="font-semibold">{s.name}</div>
-              <div className="text-sm text-slate-400">{s.slug} · {s.status === 'published' ? 'Pubblicato' : 'Bozza'}</div>
-            </div>
-            <span className="text-brand-400">Apri editor →</span>
-          </Link>
+    <div className="mx-auto min-h-screen max-w-4xl p-6 sm:p-10">
+      <h1 className="font-serif text-3xl">I miei siti</h1>
+      <p className="mb-8 text-slate-400">Crea, modifica e pubblica i tuoi siti web.</p>
+      {error && <p role="alert" className="mb-4 rounded-lg bg-red-500/15 p-3 text-sm text-red-200">{error}</p>}
+
+      <section className="mb-10 space-y-3">
+        {sites?.map((s) => (
+          <div key={s.id} className="glass flex flex-wrap items-center gap-3 rounded-2xl p-4">
+            <Link to={`/${s.id}`} className="min-w-0 flex-1">
+              <div className="truncate font-semibold">{s.name}</div>
+              <div className="text-sm text-slate-400">{s.slug} · {s.status === 'published' ? '🟢 Online' : 'Bozza'}</div>
+            </Link>
+            {s.status === 'published' && <a className="flex items-center gap-1 text-sm text-slate-300" href={s.publicPath} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Vedi</a>}
+            <Link to={`/${s.id}`} className="rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-medium hover:bg-brand-500">Modifica</Link>
+            <Button variant="danger" title="Elimina sito" onClick={() => window.confirm(`Eliminare “${s.name}”? Il sito va offline e non sarà più disponibile.`) && api.deleteWebsite(s.id).then(load).catch(fail)}><Trash2 size={15} /></Button>
+          </div>
         ))}
-        {!sites.length && <p className="text-slate-500">Nessun sito. Creane uno per iniziare.</p>}
-      </div>
-      <p className="mt-8 text-sm">
-        <a className="text-slate-400 hover:text-white" href="/account#siti">← Torna all'area clienti</a>
-      </p>
+        {sites?.length === 0 && <p className="text-slate-500">Nessun sito. Creane uno qui sotto.</p>}
+      </section>
+
+      <section className="glass space-y-4 rounded-2xl p-5">
+        <h2 className="font-semibold">Nuovo sito</h2>
+        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Nome della tua attività" aria-label="Nome del sito" />
+        <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
+          {[{ id: '', name: 'Pagina base', description: 'Parti da una struttura semplice.' }, ...templates].map((t) => (
+            <button key={t.id} type="button" onClick={() => setTemplateId(t.id)} aria-pressed={templateId === t.id}
+              className={`rounded-xl border p-3 text-left ${templateId === t.id ? 'border-brand-500 bg-brand-600/20' : 'border-white/10 hover:border-white/30'}`}>
+              <span className="block text-sm font-semibold">{t.name}</span>
+              <span className="text-xs text-slate-400">{t.description}</span>
+            </button>
+          ))}
+        </div>
+        <Button variant="primary" disabled={busy} onClick={create}>{busy ? 'Creazione…' : 'Crea sito'}</Button>
+      </section>
+      <p className="mt-8 text-sm"><a className="text-slate-400 hover:text-white" href="/website">← Torna all’hub</a></p>
     </div>
   )
 }

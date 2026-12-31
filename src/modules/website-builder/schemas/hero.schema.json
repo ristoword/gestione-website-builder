@@ -38,6 +38,9 @@
         },
         "mediaId": {
           "$ref": "https://gestionesemplificata.com/schemas/website-builder/common.json#/$defs/mediaId"
+        },
+        "secondaryCta": {
+          "$ref": "https://gestionesemplificata.com/schemas/website-builder/common.json#/$defs/cta"
         }
       }
     },

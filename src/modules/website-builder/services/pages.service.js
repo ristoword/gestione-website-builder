@@ -1,6 +1,6 @@
 const { createPagesRepository } = require('../repositories/pages.repository');
 const { createSectionsRepository } = require('../repositories/sections.repository');
-const { pageId } = require('../ids');
+const { pageId, sectionId } = require('../ids');
 const { HttpError } = require('../utils/http-error');
 const { slugify } = require('../utils/slug');
 
@@ -78,6 +78,21 @@ function createPagesService(db) {
       const updated = repo.update(tenantId, pageIdValue, patch || {});
       if (!updated) throw new HttpError(404, 'Pagina non trovata');
       return updated;
+    },
+
+    duplicate(tenantId, website, pageIdValue, entitlements) {
+      const source = this.get(tenantId, website.id, pageIdValue);
+      let slug = `${source.slug}-copia`;
+      for (let i = 2; repo.findBySlug(website.id, slug); i += 1) slug = `${source.slug}-copia-${i}`;
+      const page = this.create(tenantId, website, {
+        title: `${source.title} (copia)`,
+        slug,
+        seo: source.seo
+      }, entitlements);
+      for (const section of source.sections) {
+        sectionsRepo.insert({ ...section, id: sectionId(), page_id: page.id });
+      }
+      return this.get(tenantId, website.id, page.id);
     },
 
     remove(tenantId, websiteId, pageIdValue) {

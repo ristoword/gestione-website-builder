@@ -8,6 +8,8 @@ const { openDatabase } = require('../db/sqlite');
 const { migrate } = require('../db/migrate');
 const { createRouter } = require('../website-builder.routes');
 
+process.env.WEBSITE_BUILDER_DNS_STUB = 'true';
+
 const USER_A = {
   id: 'usr_tenant_a',
   email: 'a@example.com',

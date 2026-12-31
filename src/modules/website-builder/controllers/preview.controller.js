@@ -2,46 +2,55 @@ const { wrapAsync } = require('../utils/http-error');
 const { renderDocument } = require('../renderer/render-site');
 const { createPagesService } = require('../services/pages.service');
 const { createSectionsService } = require('../services/sections.service');
+const { createNavigationRepository } = require('../repositories/navigation.repository');
 
 function createPreviewController(db) {
   const pagesService = createPagesService(db);
   const sectionsService = createSectionsService(db);
+  const navRepo = createNavigationRepository(db);
+
+  function send(res, opts) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.send(renderDocument(opts));
+  }
+
+  function context(req, pageId) {
+    const page = pagesService.get(req.tenantId, req.website.id, pageId);
+    return {
+      website: req.website,
+      page,
+      pages: pagesService.list(req.tenantId, req.website.id),
+      navigation: navRepo.list(req.tenantId, req.website.id),
+      locale: req.website.locale_default || 'it'
+    };
+  }
 
   return {
     pagePreview: wrapAsync(async (req, res) => {
-      const page = pagesService.get(req.tenantId, req.website.id, req.params.pageId);
-      const html = renderDocument({
-        website: req.website,
-        page,
-        sections: page.sections,
-        locale: req.website.locale_default || 'it',
+      const ctx = context(req, req.params.pageId);
+      send(res, {
+        ...ctx,
+        sections: ctx.page.sections,
         interactive: req.query.interactive === '1',
         selectedId: req.query.selected || null,
         viewport: req.query.viewport || 'desktop'
       });
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-      res.send(html);
     }),
 
     livePreview: wrapAsync(async (req, res) => {
-      const pageId = (req.body && req.body.pageId) || req.params.pageId;
-      const page = pagesService.get(req.tenantId, req.website.id, pageId);
-      const sections = Array.isArray(req.body && req.body.sections)
-        ? req.body.sections
-        : sectionsService.list(req.tenantId, req.website.id, pageId);
-      const html = renderDocument({
-        website: { ...req.website, theme: (req.body && req.body.theme) || req.website.theme },
-        page: { ...page, ...(req.body && req.body.page) },
-        sections,
-        locale: req.website.locale_default || 'it',
+      const body = req.body || {};
+      const pageId = body.pageId || req.params.pageId;
+      const ctx = context(req, pageId);
+      send(res, {
+        ...ctx,
+        website: { ...req.website, theme: body.theme || req.website.theme },
+        page: { ...ctx.page, ...body.page },
+        sections: Array.isArray(body.sections) ? body.sections : sectionsService.list(req.tenantId, req.website.id, pageId),
         interactive: true,
-        selectedId: req.body && req.body.selectedId,
-        viewport: (req.body && req.body.viewport) || 'desktop'
+        selectedId: body.selectedId,
+        viewport: body.viewport || 'desktop'
       });
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-      res.send(html);
     })
   };
 }
